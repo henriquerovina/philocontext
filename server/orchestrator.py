@@ -8,8 +8,42 @@ from agents.exam_agent import ExamAgent
 from agents.argument_agent import ArgumentAgent
 from agents.identify_agent import IdentifyAgent
 from agents.topic_agent import TopicAgent
-from models import ResearchPacket, HistoricalContext, HistoricalSection, StudyGuide, ConceptGuide, TopicView, Objection, PhilosopherQuote, ChapterInfo, ChapterDetectionResult
+from models import ResearchPacket, HistoricalContext, HistoricalSection, StudyGuide, ConceptGuide, ArgumentAnalysis, TopicView, Objection, PhilosopherQuote, ChapterInfo, ChapterDetectionResult
 from config import MAX_PDF_PAGES
+from access import LLMKeyError
+
+ARGUMENT_FALLBACK = {
+    "thesis": {"original": "", "simplified": "", "logical_form": ""},
+    "premises": [],
+    "conclusion": {"original": "", "simplified": ""},
+    "reconstructions": [],
+    "fallacies": [],
+    "objections": [],
+}
+
+
+async def safe_call(agent_fn, *args, fallback):
+    """Run an agent in a thread; fall back on failure, except a rejected user key."""
+    try:
+        result = await asyncio.to_thread(agent_fn, *args)
+        if result is None or (isinstance(result, dict) and not result):
+            return fallback
+        if isinstance(result, str) and result.startswith("Agent Error"):
+            return fallback
+        return result
+    except LLMKeyError:
+        raise
+    except Exception:
+        return fallback
+
+
+def build_argument(raw) -> ArgumentAnalysis:
+    """The agent's JSON can parse but still be missing keys (e.g. on a short excerpt) —
+    validate defensively rather than let Pydantic raise from inside ResearchPacket(...)."""
+    try:
+        return ArgumentAnalysis(**raw)
+    except Exception:
+        return ArgumentAnalysis(**ARGUMENT_FALLBACK)
 
 
 class PhilosophyAnalyzer:
@@ -38,8 +72,10 @@ class PhilosophyAnalyzer:
             chapters_raw = await asyncio.to_thread(parser.detect_chapters_heuristic)
             source = "heuristic"
         if not chapters_raw:
-            return ChapterDetectionResult(chapters=[], total_pages=total_pages, source="none", show_picker=False)
+            source = "none"
 
+        # Still over the page cap either way — show the picker so the user can enter a
+        # manual page range, even without any auto-detected chapters to offer.
         chapters = [ChapterInfo(**c) for c in chapters_raw]
         return ChapterDetectionResult(chapters=chapters, total_pages=total_pages, source=source, show_picker=True)
 
@@ -50,17 +86,6 @@ class PhilosophyAnalyzer:
             "quotes": [],
             "quote_recognition_hint": "",
         }
-
-        async def safe_call(agent_fn, *args, fallback):
-            try:
-                result = await asyncio.to_thread(agent_fn, *args)
-                if result is None or (isinstance(result, dict) and not result):
-                    return fallback
-                if isinstance(result, str) and result.startswith("Agent Error"):
-                    return fallback
-                return result
-            except Exception:
-                return fallback
 
         raw = await safe_call(self.topic_agent.process, philosopher, topic, fallback=fallback)
 
@@ -103,17 +128,6 @@ class PhilosophyAnalyzer:
                 "core_concepts": []
             }
 
-        async def safe_call(agent_fn, *args, fallback):
-            try:
-                result = await asyncio.to_thread(agent_fn, *args)
-                if result is None or (isinstance(result, dict) and not result):
-                    return fallback
-                if isinstance(result, str) and result.startswith("Agent Error"):
-                    return fallback
-                return result
-            except Exception:
-                return fallback
-
         history_fallback = {
             "sections": [
                 {"title": "Unavailable", "content": "Historical context could not be generated.", "source_quotes": []}
@@ -124,7 +138,7 @@ class PhilosophyAnalyzer:
         history_raw, exam_raw, argument = await asyncio.gather(
             safe_call(self.history_agent.process, metadata, synthetic_text, fallback=history_fallback),
             safe_call(self.exam_agent.process, metadata, synthetic_text, fallback=exam_fallback),
-            asyncio.to_thread(self.argument_agent.process, synthetic_text[:8000]),
+            safe_call(self.argument_agent.process, synthetic_text[:8000], fallback=ARGUMENT_FALLBACK),
         )
 
         try:
@@ -149,7 +163,7 @@ class PhilosophyAnalyzer:
             metadata=metadata,
             historical_context=history_ctx,
             exam_study_guide=study_guide,
-            argument=argument,
+            argument=build_argument(argument),
             raw_text=synthetic_text
         )
 
@@ -190,18 +204,6 @@ class PhilosophyAnalyzer:
         if not isinstance(metadata, dict) or "error" in metadata:
             raise Exception(f"Metadata extraction failed: {metadata}")
 
-        # Safe wrapper for history/exam agents
-        async def safe_call(agent_fn, *args, fallback):
-            try:
-                result = await asyncio.to_thread(agent_fn, *args)
-                if result is None or (isinstance(result, dict) and not result):
-                    return fallback
-                if isinstance(result, str) and result.startswith("Agent Error"):
-                    return fallback
-                return result
-            except Exception:
-                return fallback
-
         history_fallback = {
             "sections": [
                 {"title": "Unavailable", "content": "Historical context could not be generated.", "source_quotes": []}
@@ -213,7 +215,7 @@ class PhilosophyAnalyzer:
         history_raw, exam_raw, argument = await asyncio.gather(
             safe_call(self.history_agent.process, metadata, raw_text, fallback=history_fallback),
             safe_call(self.exam_agent.process, metadata, raw_text, fallback=exam_fallback),
-            asyncio.to_thread(self.argument_agent.process, raw_text[:8000]),
+            safe_call(self.argument_agent.process, raw_text[:8000], fallback=ARGUMENT_FALLBACK),
         )
 
         # Construct Pydantic models from raw dicts
@@ -239,7 +241,7 @@ class PhilosophyAnalyzer:
             metadata=metadata,
             historical_context=history_ctx,
             exam_study_guide=study_guide,
-            argument=argument,
+            argument=build_argument(argument),
             raw_text=raw_text,
             total_pages=total_pages,
             pages_analyzed=pages_analyzed,

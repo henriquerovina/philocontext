@@ -1,3 +1,5 @@
 **/.DS_Store
 graphify-out/
 *.env
+*.db
+.env.local

@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AnalysisResult, DebateQuestion, AnswerEvaluation } from '../types/api';
-
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
+import { apiFetch, errorMessage } from '../lib/api';
 
 interface UnderstandingCheckProps {
   result: AnalysisResult;
@@ -35,7 +34,7 @@ export default function UnderstandingCheck({ result }: UnderstandingCheckProps) 
   useEffect(() => {
     async function fetchQuestions() {
       try {
-        const response = await fetch(`${API_URL}/api/debate/questions`, {
+        const response = await apiFetch('/api/debate/questions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -45,7 +44,7 @@ export default function UnderstandingCheck({ result }: UnderstandingCheckProps) 
             count: 6,
           }),
         });
-        if (!response.ok) throw new Error('Failed to generate questions');
+        if (!response.ok) throw new Error(await errorMessage(response, 'Failed to generate questions'));
         const data = await response.json();
         if (data.error) throw new Error(data.error);
         setQuestions(data.questions ?? []);
@@ -103,7 +102,7 @@ export default function UnderstandingCheck({ result }: UnderstandingCheckProps) 
     if (!currentQuestion || !answer.trim()) return;
     setStage('evaluating');
     try {
-      const response = await fetch(`${API_URL}/api/debate/evaluate`, {
+      const response = await apiFetch('/api/debate/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -112,7 +111,7 @@ export default function UnderstandingCheck({ result }: UnderstandingCheckProps) 
           metadata: result.metadata,
         }),
       });
-      if (!response.ok) throw new Error('Evaluation failed');
+      if (!response.ok) throw new Error(await errorMessage(response, 'Evaluation failed'));
       const data = await response.json();
       if (data.error) throw new Error(data.error);
       setEvaluation(data);

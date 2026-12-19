@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { StudyGuide } from '../types/api';
 import StudyGuideTab from './StudyGuideTab';
 import {
@@ -6,12 +6,11 @@ import {
   createCompilation,
   deleteCompilation,
   deleteStudy,
-  getCompilations,
-  getSavedStudies,
-  mergeCompilations,
+  loadLibrary,
   SavedStudy,
   StudyCompilation,
 } from '../lib/studies';
+import { getSession, onAuthChange } from '../lib/auth';
 
 interface StudyManagerProps {
   onBack: () => void;
@@ -23,17 +22,48 @@ interface OpenGuide {
 }
 
 export default function StudyManager({ onBack }: StudyManagerProps) {
-  const [studies, setStudies] = useState(getSavedStudies);
-  const [compilations, setCompilations] = useState(getCompilations);
+  const [studies, setStudies] = useState<SavedStudy[]>([]);
+  const [compilations, setCompilations] = useState<StudyCompilation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [signedIn, setSignedIn] = useState(() => getSession() !== null);
   const [selectedStudyIds, setSelectedStudyIds] = useState<string[]>([]);
   const [selectedCompilationIds, setSelectedCompilationIds] = useState<string[]>([]);
   const [compilationName, setCompilationName] = useState('');
   const [mergeName, setMergeName] = useState('');
   const [openGuide, setOpenGuide] = useState<OpenGuide | null>(null);
 
-  const refresh = () => {
-    setStudies(getSavedStudies());
-    setCompilations(getCompilations());
+  const refresh = useCallback(async () => {
+    try {
+      const library = await loadLibrary();
+      setStudies(library.studies);
+      setCompilations(library.compilations);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load your studies.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Studies come from the account when signed in, this browser otherwise — reload when that changes.
+  useEffect(() => {
+    refresh();
+    return onAuthChange(() => {
+      setSignedIn(getSession() !== null);
+      setSelectedStudyIds([]);
+      setSelectedCompilationIds([]);
+      refresh();
+    });
+  }, [refresh]);
+
+  const run = async (action: () => Promise<unknown>) => {
+    try {
+      await action();
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
+    }
   };
 
   const toggle = (id: string, selected: string[], setSelected: (ids: string[]) => void) => {
@@ -43,20 +73,18 @@ export default function StudyManager({ onBack }: StudyManagerProps) {
   const saveCompilation = () => {
     const name = compilationName.trim();
     if (!name || selectedStudyIds.length === 0) return;
-    createCompilation(name, selectedStudyIds);
+    run(() => createCompilation(name, selectedStudyIds));
     setCompilationName('');
     setSelectedStudyIds([]);
-    refresh();
   };
 
   const combineCompilations = () => {
     const name = mergeName.trim();
     const selected = compilations.filter((compilation) => selectedCompilationIds.includes(compilation.id));
     if (!name || selected.length < 2) return;
-    mergeCompilations(name, selected);
+    run(() => createCompilation(name, selected.flatMap((compilation) => compilation.studyIds)));
     setMergeName('');
     setSelectedCompilationIds([]);
-    refresh();
   };
 
   const openStudy = (study: SavedStudy) => {
@@ -66,7 +94,7 @@ export default function StudyManager({ onBack }: StudyManagerProps) {
   const openCompilation = (compilation: StudyCompilation) => {
     setOpenGuide({
       title: compilation.name,
-      data: { concepts: conceptsForStudies(compilation.studyIds) },
+      data: { concepts: conceptsForStudies(studies, compilation.studyIds) },
     });
   };
 
@@ -93,11 +121,19 @@ export default function StudyManager({ onBack }: StudyManagerProps) {
         <header>
           <h1 className="text-3xl font-bold font-serif text-maroon-700 dark:text-gray-50">My Studies</h1>
           <p className="mt-2 text-gray-600 dark:text-gray-300">Save generated study guides and combine readings for an exam.</p>
+          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            {signedIn
+              ? 'Signed in — your studies are saved to your account.'
+              : 'Saved in this browser only. Sign in (top right) to keep them across devices.'}
+          </p>
+          {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
         </header>
 
         <section className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 border border-gray-100 dark:border-maroon-700">
           <h2 className="text-xl font-semibold font-serif text-maroon-700 dark:text-gold-500">Saved Readings</h2>
-          {studies.length === 0 ? (
+          {loading ? (
+            <p className="mt-4 text-gray-500 dark:text-gray-400">Loading…</p>
+          ) : studies.length === 0 ? (
             <p className="mt-4 text-gray-500 dark:text-gray-400">Save a generated study guide to start a compilation.</p>
           ) : (
             <div className="mt-4 space-y-3">
@@ -117,7 +153,7 @@ export default function StudyManager({ onBack }: StudyManagerProps) {
                   </label>
                   <div className="flex gap-2">
                     <button onClick={() => openStudy(study)} className="text-sm font-medium text-maroon-700 dark:text-gold-500 hover:underline">Study</button>
-                    <button onClick={() => { deleteStudy(study.id); refresh(); }} className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline">Delete</button>
+                    <button onClick={() => run(() => deleteStudy(study.id))} className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline">Delete</button>
                   </div>
                 </div>
               ))}
@@ -143,7 +179,7 @@ export default function StudyManager({ onBack }: StudyManagerProps) {
           ) : (
             <div className="mt-4 space-y-3">
               {compilations.map((compilation) => {
-                const conceptCount = conceptsForStudies(compilation.studyIds).length;
+                const conceptCount = conceptsForStudies(studies, compilation.studyIds).length;
                 return (
                   <div key={compilation.id} className="flex flex-wrap items-center justify-between gap-3 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
                     <label className="flex items-center gap-3 min-w-0 cursor-pointer">
@@ -160,7 +196,7 @@ export default function StudyManager({ onBack }: StudyManagerProps) {
                     </label>
                     <div className="flex gap-2">
                       <button onClick={() => openCompilation(compilation)} className="text-sm font-medium text-maroon-700 dark:text-gold-500 hover:underline">Open</button>
-                      <button onClick={() => { deleteCompilation(compilation.id); refresh(); }} className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline">Delete</button>
+                      <button onClick={() => run(() => deleteCompilation(compilation.id))} className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline">Delete</button>
                     </div>
                   </div>
                 );

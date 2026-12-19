@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AnalysisResult, PaperCandidate, TopicView as TopicViewType, ChapterInfo } from './types/api';
 import Upload from './components/Upload';
@@ -7,9 +7,12 @@ import ChapterPicker from './components/ChapterPicker';
 import Results from './components/Results';
 import StudyManager from './components/StudyManager';
 import ThemeToggle from './components/ThemeToggle';
+import AccountMenu from './components/AccountMenu';
+import ApiKeySettings from './components/ApiKeySettings';
+import { apiFetch } from './lib/api';
+import { onAuthChange } from './lib/auth';
+import { loadLibrary, onStudiesChange } from './lib/studies';
 import TopicView from './components/TopicView';
-
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 
 function App() {
   const [result, setResult] = useState<AnalysisResult | null>(null);
@@ -19,6 +22,30 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showStudies, setShowStudies] = useState(false);
+  const [studyCount, setStudyCount] = useState<number | null>(null);
+
+  // Kept fresh from anywhere (Results, StudyManager, sign-in import) via onStudiesChange,
+  // so the tooltip is right even though the button that shows it never mounts that state.
+  useEffect(() => {
+    let cancelled = false;
+    const refreshCount = () => {
+      loadLibrary()
+        .then((library) => {
+          if (!cancelled) setStudyCount(library.studies.length);
+        })
+        .catch(() => {
+          if (!cancelled) setStudyCount(null);
+        });
+    };
+    refreshCount();
+    const offAuth = onAuthChange(refreshCount);
+    const offStudies = onStudiesChange(refreshCount);
+    return () => {
+      cancelled = true;
+      offAuth();
+      offStudies();
+    };
+  }, []);
 
   const runAnalyze = async (file: File, startPage?: number, endPage?: number) => {
     setLoading(true);
@@ -30,7 +57,7 @@ function App() {
     if (endPage !== undefined) formData.append('end_page', String(endPage));
 
     try {
-      const response = await fetch(`${API_URL}/api/analyze`, {
+      const response = await apiFetch('/api/analyze', {
         method: 'POST',
         body: formData,
       });
@@ -55,7 +82,7 @@ function App() {
       try {
         const formData = new FormData();
         formData.append('file', file);
-        const response = await fetch(`${API_URL}/api/detect-chapters`, {
+        const response = await apiFetch('/api/detect-chapters', {
           method: 'POST',
           body: formData,
         });
@@ -86,7 +113,7 @@ function App() {
     setCandidates(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/identify-paper`, {
+      const response = await apiFetch('/api/identify-paper', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ description }),
@@ -112,7 +139,7 @@ function App() {
     setError(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/analyze-identified`, {
+      const response = await apiFetch('/api/analyze-identified', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -139,7 +166,7 @@ function App() {
     setCandidates(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/topic-view`, {
+      const response = await apiFetch('/api/topic-view', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ philosopher, topic }),
@@ -167,13 +194,26 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-maroon-900">
-      <ThemeToggle />
+      <div className="fixed top-4 right-4 z-50 flex items-center gap-2">
+        <AccountMenu />
+        <ApiKeySettings />
+        <ThemeToggle />
+      </div>
       {!showStudies && (
         <button
           onClick={() => setShowStudies(true)}
-          className="fixed top-4 left-4 z-50 rounded bg-maroon-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-maroon-800 dark:bg-gold-500 dark:text-maroon-900 dark:hover:bg-gold-700"
+          className="group fixed top-4 left-4 z-50 grid place-items-center rounded bg-maroon-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-maroon-800 dark:bg-gold-500 dark:text-maroon-900 dark:hover:bg-gold-700"
         >
-          My Studies
+          <span
+            className={`col-start-1 row-start-1 transition-opacity duration-200 ${studyCount ? 'group-hover:opacity-0' : ''}`}
+          >
+            My Studies
+          </span>
+          {!!studyCount && (
+            <span className="col-start-1 row-start-1 whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+              {studyCount} {studyCount === 1 ? 'study' : 'studies'}
+            </span>
+          )}
         </button>
       )}
       <AnimatePresence mode="wait">
