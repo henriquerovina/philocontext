@@ -7,6 +7,7 @@ import HistoryTab from './HistoryTab';
 import StudyGuideTab from './StudyGuideTab';
 import UnderstandingCheck from './UnderstandingCheck';
 import { saveStudy } from '../lib/studies';
+import { findPhilosopher, isSameWork } from '../lib/philosopherWorks';
 
 interface ResultsProps {
   result: AnalysisResult;
@@ -253,6 +254,43 @@ function MetadataTab({ result }: { result: AnalysisResult }) {
           ))}
         </div>
       </div>
+      <AuthorLibrary author={result.metadata.author} currentWork={result.metadata.work} />
+    </div>
+  );
+}
+
+function AuthorLibrary({ author, currentWork }: { author: string; currentWork: string }) {
+  const philosopher = findPhilosopher(author);
+  if (!philosopher) return null;
+
+  return (
+    <div>
+      <p className="text-gray-600 dark:text-gray-300 font-semibold">
+        Library: works by {philosopher.name}
+      </p>
+      <ul className="mt-2 divide-y divide-maroon-100 dark:divide-gold-500/20 rounded-lg border border-maroon-100 dark:border-gold-500/30">
+        {philosopher.works.map((book) => {
+          const current = isSameWork(currentWork, book.title);
+          return (
+            <li
+              key={book.title}
+              className={`flex items-baseline justify-between gap-3 px-3 py-2 ${
+                current ? 'bg-maroon-50 dark:bg-gold-500/10' : ''
+              }`}
+            >
+              <span className="text-gray-900 dark:text-gray-50 font-serif">
+                {book.title}
+                {current && (
+                  <span className="ml-2 rounded-full bg-maroon-700 px-2 py-0.5 text-xs font-sans text-white dark:bg-gold-500 dark:text-gray-900">
+                    This paper
+                  </span>
+                )}
+              </span>
+              <span className="shrink-0 text-sm text-gray-500 dark:text-gray-400">{book.year}</span>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
