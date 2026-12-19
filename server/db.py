@@ -59,6 +59,20 @@ class UsageEvent(Base):
     at: Mapped[float] = mapped_column(Float, index=True)
 
 
+class AnalysisCache(Base):
+    """A finished find-by-name analysis, shared by everyone who asks for the same reading.
+
+    Only complete results made with the shared key go in, and never anything from an upload.
+    """
+    __tablename__ = "analysis_cache"
+
+    # "<surname>|<normalized title>", see analysis_cache.make_key
+    key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
 
@@ -68,4 +82,4 @@ def get_session():
         yield session
 
 
-__all__ = ["Base", "CompilationRow", "Session", "StudyRow", "SessionLocal", "UsageEvent", "engine", "get_session", "init_db"]
+__all__ = ["AnalysisCache", "Base", "CompilationRow", "Session", "StudyRow", "SessionLocal", "UsageEvent", "engine", "get_session", "init_db"]

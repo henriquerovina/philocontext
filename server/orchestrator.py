@@ -37,6 +37,48 @@ async def safe_call(agent_fn, *args, fallback):
         return fallback
 
 
+def analysis_parts_ok(history, exam, argument) -> tuple[bool, bool, bool]:
+    """Which of history / study guide / argument actually have content.
+
+    The agents swallow their own errors and return empty placeholders, so judge by content.
+    """
+    placeholder = "Historical context could not be generated."
+    history_ok = isinstance(history, dict) and any(
+        isinstance(sec, dict) and (sec.get("content") or "").strip() not in ("", placeholder)
+        for sec in history.get("sections") or []
+    )
+    exam_ok = isinstance(exam, dict) and bool(exam.get("concepts"))
+    thesis = argument.get("thesis") if isinstance(argument, dict) else None
+    argument_ok = isinstance(argument, dict) and bool(
+        argument.get("premises") or (isinstance(thesis, dict) and (thesis.get("original") or "").strip())
+    )
+    return history_ok, exam_ok, argument_ok
+
+
+def is_complete_analysis(result: dict) -> bool:
+    """True when every tab has real content, i.e. safe to serve to other people from the cache."""
+    return all(analysis_parts_ok(
+        result.get("historical_context"), result.get("exam_study_guide"), result.get("argument")
+    ))
+
+
+def _require_some_analysis(history_raw, history_fallback, exam_raw, exam_fallback, argument) -> None:
+    """If every downstream agent came back empty, the request produced nothing worth showing.
+
+    That happens when the provider rate-limits us part-way through: the first call succeeds, the
+    rest fall back. Returning that as a 200 hands the user a blank page and burns their free try,
+    so raise instead (the API layer turns this into a 503 and refunds the try).
+    Partial failures are fine: the tabs that worked still render.
+    """
+    history_ok, exam_ok, argument_ok = analysis_parts_ok(history_raw, exam_raw, argument)
+    if not (history_ok or exam_ok or argument_ok):
+        raise LLMKeyError(
+            "The analysis service is busy right now, so nothing could be generated. "
+            "Please try again in a minute.",
+            status_code=503,
+        )
+
+
 def build_argument(raw) -> ArgumentAnalysis:
     """The agent's JSON can parse but still be missing keys (e.g. on a short excerpt) —
     validate defensively rather than let Pydantic raise from inside ResearchPacket(...)."""
@@ -141,6 +183,8 @@ class PhilosophyAnalyzer:
             safe_call(self.argument_agent.process, synthetic_text[:8000], fallback=ARGUMENT_FALLBACK),
         )
 
+        _require_some_analysis(history_raw, history_fallback, exam_raw, exam_fallback, argument)
+
         try:
             history_ctx = HistoricalContext(
                 sections=[HistoricalSection(**s) for s in history_raw.get("sections", [])],
@@ -217,6 +261,8 @@ class PhilosophyAnalyzer:
             safe_call(self.exam_agent.process, metadata, raw_text, fallback=exam_fallback),
             safe_call(self.argument_agent.process, raw_text[:8000], fallback=ARGUMENT_FALLBACK),
         )
+
+        _require_some_analysis(history_raw, history_fallback, exam_raw, exam_fallback, argument)
 
         # Construct Pydantic models from raw dicts
         try:

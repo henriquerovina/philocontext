@@ -13,14 +13,15 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from access import (
     COST_ANALYZE, COST_DEBATE_EVALUATE, COST_DEBATE_QUESTIONS, COST_IDENTIFY, COST_TOPIC, LIGHT,
-    LLMKeyError, bind_user_llm, llm_access, refund_usage,
+    LLMKeyError, bind_user_llm, llm_access, refund_usage, user_llm,
 )
+import analysis_cache
 from accounts import router as accounts_router
 from agents.base_agent import BaseAgent
 from db import init_db
 from providers import public_catalog
 from config import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
-from orchestrator import PhilosophyAnalyzer
+from orchestrator import PhilosophyAnalyzer, is_complete_analysis
 from agents.debate_agent import DebateAgent
 from models import IdentifyPaperRequest, AnalyzeCandidateRequest, TopicViewRequest, DebateQuestionsRequest, EvaluateAnswerRequest, DebateQuestion, ChapterDetectionResult
 
@@ -152,13 +153,35 @@ async def identify_paper(req: IdentifyPaperRequest):
         return error_response(e)
 
 
-@app.post("/api/analyze-identified", dependencies=[Depends(llm_access(COST_ANALYZE))])
-async def analyze_identified(req: AnalyzeCandidateRequest):
+_charge_for_analysis = llm_access(COST_ANALYZE)
+
+
+@app.post("/api/analyze-identified")
+async def analyze_identified(req: AnalyzeCandidateRequest, request: Request):
+    """Find-by-name analysis. Popular readings are asked for again and again, so finished results
+    are shared: a cache hit costs nobody anything, so it skips the limits and the charge."""
+    key = analysis_cache.make_key(req.author, req.work)
+    cached = await asyncio.to_thread(analysis_cache.get, key)
+    if cached is not None:
+        return {**cached, "cached": True}
+
+    # Same checks the other endpoints get from a dependency; here they run only on a miss.
+    await _charge_for_analysis(request)
+
     try:
         packet = await analyzer.analyze_identified_paper(req.author, req.work, req.period)
-        return packet.model_dump()
+        result = packet.model_dump()
     except Exception as e:
         return error_response(e)
+
+    # Only complete results made with our own key are shared: a half-failed run, or one from
+    # somebody's weaker model, must not be served to everyone else.
+    if user_llm.get() is None and is_complete_analysis(result):
+        try:
+            await asyncio.to_thread(analysis_cache.put, key, result)
+        except Exception:
+            traceback.print_exc()  # caching is best-effort; the user still gets their analysis
+    return result
 
 
 @app.post("/api/topic-view", dependencies=[Depends(llm_access(COST_TOPIC))])
