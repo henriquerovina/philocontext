@@ -3,3 +3,18 @@ graphify-out/
 *.env
 *.db
 .env.local
+
+# AI assistant / tooling config
+.opencode/
+.claude/
+CLAUDE.md
+AGENTS.md
+docs/agents/
+.clinerules
+.idea/
+
+# Design reference
+uwlax-pallete/
+
+# Superseded frontend
+server/philo-frontend/
