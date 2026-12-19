@@ -3,7 +3,7 @@
 SQLite by default so local dev needs nothing; set DATABASE_URL (Postgres) in production.
 """
 import os
-from sqlalchemy import JSON, String, create_engine
+from sqlalchemy import JSON, Float, Integer, String, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -47,6 +47,18 @@ class CompilationRow(Base):
     study_ids: Mapped[list] = mapped_column(JSON)
 
 
+class UsageEvent(Base):
+    """One charge against the shared key. Persisted so limits survive restarts and redeploys."""
+    __tablename__ = "usage_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # "ip:<address>" for visitors, "user:<google sub>" for signed-in people.
+    who: Mapped[str] = mapped_column(String(80), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # "input" or "light"
+    cost: Mapped[int] = mapped_column(Integer)
+    at: Mapped[float] = mapped_column(Float, index=True)
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
 
@@ -56,4 +68,4 @@ def get_session():
         yield session
 
 
-__all__ = ["Base", "CompilationRow", "Session", "StudyRow", "SessionLocal", "engine", "get_session", "init_db"]
+__all__ = ["Base", "CompilationRow", "Session", "StudyRow", "SessionLocal", "UsageEvent", "engine", "get_session", "init_db"]

@@ -43,3 +43,13 @@ def current_user(authorization: str | None = Header(None)) -> str:
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Your session expired. Please sign in again.")
     return payload["sub"]
+
+
+def optional_user(authorization: str | None) -> str | None:
+    """The signed-in user id from an Authorization header, or None for visitors and bad tokens."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        return jwt.decode(authorization[7:], _SESSION_SECRET, algorithms=["HS256"])["sub"]
+    except (jwt.PyJWTError, KeyError):
+        return None

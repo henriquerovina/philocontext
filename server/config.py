@@ -6,6 +6,9 @@ load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 MODEL = "openai/gpt-oss-20b"
 MAX_PDF_PAGES = 50
+# Largest upload accepted, in MB. Keep in step with MAX_UPLOAD_MB in client/src/components/Upload.tsx.
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 METADATA_EXTRACTION_TEMP = 0.1
 HISTORY_CONTEXT_TEMP = 0.4

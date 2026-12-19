@@ -51,11 +51,25 @@ Only Google's account id is stored, next to the user's saved studies.
 
 ## API keys and free-use limits
 
-Requests use the server's `GROQ_API_KEY` by default, with a per-client daily budget
-(`FREE_DAILY_BUDGET`, default 30 points; a full analysis costs 5, a topic view 1).
-Users can add their own Groq key in the UI (top right). It is kept in their browser,
-sent as an `X-Groq-Key` header, used for that request only, and never stored or logged
-by the server. Requests with a key skip the daily budget.
+Requests use the server's `GROQ_API_KEY` by default, with limits that are stored in the
+database (so they survive restarts):
+
+- **Visitors** (no account, no key) get `ANON_FREE_INPUTS` full inputs per 24h per IP
+  (default 1: an analysis or a topic view), plus a small `ANON_LIGHT_BUDGET` (default 6 points)
+  for lookups and debate practice. After that they're asked to sign in.
+- **Signed-in people** share a daily budget (`FREE_DAILY_BUDGET`, default 30 points; a full analysis
+  costs 5, a topic view 1). After that they're told Philocontext is a beta and the limit is reached.
+- **Anyone with their own API key** is not limited.
+
+Requests that fail on our side (or are rejected, e.g. a bad file) are refunded, so they don't use up a free try.
+Uploads are capped at `MAX_UPLOAD_MB` (default 10; also set the matching constant in `client/src/components/Upload.tsx`).
+The amount of text sent to the model is already capped per agent (2,000 to 8,000 characters), regardless of file size.
+
+Users can add their own key in the UI (top right) from Groq, Google Gemini, OpenRouter,
+Cerebras, Mistral or OpenAI (several have free plans), or any other OpenAI-compatible
+endpoint (HTTPS, public hosts only). The settings are kept in their browser, sent as
+`X-LLM-Provider` / `X-LLM-Key` (plus optional `X-LLM-Model` / `X-LLM-Base-URL`) headers, used
+for that request only, and never stored or logged by the server. Requests with a key skip these limits. Providers live in `server/providers.py`. Unless the person names a model, the server picks one from the provider's live model list (cached for an hour), falling back to the static default there.
 
 In production set `ALLOWED_ORIGINS` (comma-separated) to your front-end origin(s).
-The budget is in-memory, so it resets on restart and is per server process.
+Visitors are identified by IP (`X-Forwarded-For` behind a proxy), so people sharing one network share the free input.

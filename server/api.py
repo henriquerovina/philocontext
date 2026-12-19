@@ -1,5 +1,6 @@
 import asyncio
 import os
+import tempfile
 import traceback
 from dotenv import load_dotenv
 
@@ -11,12 +12,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from access import (
-    COST_ANALYZE, COST_DEBATE_EVALUATE, COST_DEBATE_QUESTIONS, COST_IDENTIFY, COST_TOPIC,
-    LLMKeyError, bind_user_key, llm_access,
+    COST_ANALYZE, COST_DEBATE_EVALUATE, COST_DEBATE_QUESTIONS, COST_IDENTIFY, COST_TOPIC, LIGHT,
+    LLMKeyError, bind_user_llm, llm_access, refund_usage,
 )
 from accounts import router as accounts_router
 from agents.base_agent import BaseAgent
 from db import init_db
+from providers import public_catalog
+from config import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB
 from orchestrator import PhilosophyAnalyzer
 from agents.debate_agent import DebateAgent
 from models import IdentifyPaperRequest, AnalyzeCandidateRequest, TopicViewRequest, DebateQuestionsRequest, EvaluateAnswerRequest, DebateQuestion, ChapterDetectionResult
@@ -44,6 +47,43 @@ debate_agent = DebateAgent()
 ALLOWED_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
 
 
+def reject_oversized(request: Request) -> None:
+    """Dependency: refuse a too-large upload from its declared size, before it costs the caller a free try."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + 64 * 1024:
+        raise HTTPException(status_code=413, detail=_too_large())
+
+
+def _too_large() -> str:
+    return f"That file is too large. Philocontext is in beta, so uploads are limited to {MAX_UPLOAD_MB} MB. Try a smaller file or a page range."
+
+
+async def save_upload(file: UploadFile, allowed: tuple[str, ...]) -> str:
+    """Validate the upload and write it to a private temp file; returns its path.
+
+    Reads in chunks and stops at MAX_UPLOAD_MB, so an oversized file is rejected
+    without being held in memory. The client's filename only picks the extension.
+    """
+    name = (file.filename or "").lower()
+    if not name.endswith(allowed):
+        refund_usage()
+        raise HTTPException(status_code=400, detail="Only PDF and image files (.pdf, .png, .jpg, .jpeg, .webp) allowed")
+    handle = tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(name)[1])
+    try:
+        size = 0
+        with handle:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=_too_large())
+                handle.write(chunk)
+    except BaseException:
+        os.remove(handle.name)
+        refund_usage()
+        raise
+    return handle.name
+
+
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
     # The client reads {"error": ...} everywhere; keep HTTPException consistent with that.
@@ -51,30 +91,25 @@ async def http_error(request: Request, exc: StarletteHTTPException):
 
 
 def error_response(e: Exception) -> JSONResponse:
-    """A rejected user key is the caller's problem (401); anything else is ours."""
+    """A rejected user key or plan is the caller's problem (4xx); anything else is ours.
+
+    Either way the request produced nothing, so it doesn't use up a free try."""
+    refund_usage()
     if isinstance(e, LLMKeyError):
-        return JSONResponse(status_code=401, content={"error": str(e)})
+        return JSONResponse(status_code=e.status_code, content={"error": str(e)})
     traceback.print_exc()
     return JSONResponse(status_code=500, content={"error": str(e)})
 
 
-@app.post("/api/analyze", dependencies=[Depends(llm_access(COST_ANALYZE))])
+@app.post("/api/analyze", dependencies=[Depends(reject_oversized), Depends(llm_access(COST_ANALYZE))])
 async def analyze_pdf(
     file: UploadFile = File(...),
     start_page: int | None = Form(None),
     end_page: int | None = Form(None),
 ):
-    filename_lower = file.filename.lower() if file.filename else ""
-    if not filename_lower.endswith(ALLOWED_EXTENSIONS):
-        raise HTTPException(status_code=400, detail="Only PDF and image files (.pdf, .png, .jpg, .jpeg, .webp) allowed")
-
-    temp_path = f"temp_{file.filename.replace(' ', '_')}"
+    temp_path = await save_upload(file, ALLOWED_EXTENSIONS)
 
     try:
-        content = await file.read()
-        with open(temp_path, "wb") as buffer:
-            buffer.write(content)
-
         result = await analyzer.analyze_paper(temp_path, start_page=start_page, end_page=end_page)
         return result.model_dump()
 
@@ -85,19 +120,14 @@ async def analyze_pdf(
             os.remove(temp_path)
 
 
-@app.post("/api/detect-chapters")
+@app.post("/api/detect-chapters", dependencies=[Depends(reject_oversized)])
 async def detect_chapters(file: UploadFile = File(...)):
-    filename_lower = file.filename.lower() if file.filename else ""
-    if not filename_lower.endswith(".pdf"):
+    if not (file.filename or "").lower().endswith(".pdf"):
         return ChapterDetectionResult(chapters=[], total_pages=0, source="none", show_picker=False).model_dump()
 
-    temp_path = f"temp_{file.filename.replace(' ', '_')}"
+    temp_path = await save_upload(file, (".pdf",))
 
     try:
-        content = await file.read()
-        with open(temp_path, "wb") as buffer:
-            buffer.write(content)
-
         result = await analyzer.detect_chapters(temp_path)
         return result.model_dump()
 
@@ -108,7 +138,7 @@ async def detect_chapters(file: UploadFile = File(...)):
             os.remove(temp_path)
 
 
-@app.post("/api/identify-paper", dependencies=[Depends(llm_access(COST_IDENTIFY))])
+@app.post("/api/identify-paper", dependencies=[Depends(llm_access(COST_IDENTIFY, LIGHT))])
 async def identify_paper(req: IdentifyPaperRequest):
     try:
         if not req.description.strip():
@@ -145,7 +175,7 @@ async def topic_view(req: TopicViewRequest):
         return error_response(e)
 
 
-@app.post("/api/debate/questions", dependencies=[Depends(llm_access(COST_DEBATE_QUESTIONS))])
+@app.post("/api/debate/questions", dependencies=[Depends(llm_access(COST_DEBATE_QUESTIONS, LIGHT))])
 async def debate_questions(req: DebateQuestionsRequest):
     try:
         result = await asyncio.to_thread(
@@ -160,7 +190,7 @@ async def debate_questions(req: DebateQuestionsRequest):
         return error_response(e)
 
 
-@app.post("/api/debate/evaluate", dependencies=[Depends(llm_access(COST_DEBATE_EVALUATE))])
+@app.post("/api/debate/evaluate", dependencies=[Depends(llm_access(COST_DEBATE_EVALUATE, LIGHT))])
 async def debate_evaluate(req: EvaluateAnswerRequest):
     try:
         result = await asyncio.to_thread(
@@ -174,16 +204,23 @@ async def debate_evaluate(req: EvaluateAnswerRequest):
         return error_response(e)
 
 
+@app.get("/api/providers")
+async def providers():
+    return {"providers": public_catalog()}
+
+
 @app.post("/api/validate-key")
 async def validate_key(request: Request):
-    """Checks the X-Groq-Key header with one tiny call. Never spends the shared budget."""
-    if not bind_user_key(request):
+    """Checks the caller's own provider settings with one tiny call. Never spends the shared budget."""
+    if not await bind_user_llm(request):
         return JSONResponse(status_code=400, content={"error": "No API key provided."})
     try:
         await asyncio.to_thread(_probe_key)
         return {"valid": True}
     except LLMKeyError as e:
-        return JSONResponse(status_code=401, content={"error": str(e)})
+        return JSONResponse(status_code=e.status_code, content={"error": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": f"The provider returned an error: {str(e)[:300]}"})
 
 
 class _KeyProbe(BaseAgent):

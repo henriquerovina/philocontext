@@ -11,8 +11,11 @@ interface UploadProps {
 
 type UploadMode = 'upload' | 'describe' | 'topic';
 
+const MAX_UPLOAD_MB = 10;
+
 export default function Upload({ onAnalyze, onIdentifyPaper, onTopicView, loading, error }: UploadProps) {
   const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [mode, setMode] = useState<UploadMode>('upload');
@@ -35,18 +38,27 @@ export default function Upload({ onAnalyze, onIdentifyPaper, onTopicView, loadin
     }
   }, [file]);
 
+  // Keep in step with MAX_UPLOAD_MB on the server (server/config.py).
+  const acceptFile = (candidate: File | undefined) => {
+    if (!candidate) return;
+    if (candidate.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      setFile(null);
+      setFileError(`That file is ${(candidate.size / 1048576).toFixed(1)} MB. Philocontext is in beta, so uploads are limited to ${MAX_UPLOAD_MB} MB.`);
+      return;
+    }
+    setFileError(null);
+    setFile(candidate);
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    if (e.dataTransfer.files[0]) {
-      setFile(e.dataTransfer.files[0]);
-    }
+    acceptFile(e.dataTransfer.files[0]);
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files?.[0]) {
-      setFile(e.target.files[0]);
-    }
+    acceptFile(e.target.files?.[0]);
+    e.target.value = '';
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -114,7 +126,7 @@ export default function Upload({ onAnalyze, onIdentifyPaper, onTopicView, loadin
                 </label>
               </div>
 
-              {error && <p className="text-red-500 mt-4 text-sm">{error}</p>}
+              {(fileError || error) && <p className="text-red-500 mt-4 text-sm">{fileError ?? error}</p>}
 
               <motion.button
                 whileTap={{ scale: 0.97 }}
