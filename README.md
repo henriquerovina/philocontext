@@ -177,7 +177,6 @@ philocontext/
 │   ├── db.py                # SQLAlchemy models (SQLite / Postgres)
 │   ├── analysis_cache.py    # Shared find-by-name results
 │   └── auth.py, accounts.py # Optional Google sign-in and saved studies
-├── docs/                    # Agent docs and ADRs
 ├── render.yaml              # Backend deploy config (Render)
 └── dev.sh                   # Run server and client together
 ```
