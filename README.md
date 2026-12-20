@@ -187,4 +187,4 @@ The backend deploys to Render using [`render.yaml`](render.yaml) and the fronten
 
 ## 👤 Author
 
-Built by [Henrique Oliveira](https://github.com/henriquerovina).
+Built by [Henrique Rovina](https://github.com/henriquerovina).
